@@ -15,12 +15,30 @@ on:
   push:
     branches: [main, master]
   pull_request:
+    branches: [main, master]
 
 permissions:
   contents: read
   security-events: write
 
 jobs:
+  detect-stacks:
+    name: Detect Language & Build Stacks
+    runs-on: ubuntu-latest
+    outputs:
+      has_python: ${{ steps.check.outputs.has_python }}
+      has_rust: ${{ steps.check.outputs.has_rust }}
+      has_node: ${{ steps.check.outputs.has_node }}
+      has_foundry: ${{ steps.check.outputs.has_foundry }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if [ -f "requirements.txt" ] || [ -f "pyproject.toml" ]; then echo "has_python=true" >> "$GITHUB_OUTPUT"; else echo "has_python=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -f "Cargo.toml" ] || [ -f "program/Cargo.toml" ]; then echo "has_rust=true" >> "$GITHUB_OUTPUT"; else echo "has_rust=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -f "package.json" ]; then echo "has_node=true" >> "$GITHUB_OUTPUT"; else echo "has_node=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -f "foundry.toml" ]; then echo "has_foundry=true" >> "$GITHUB_OUTPUT"; else echo "has_foundry=false" >> "$GITHUB_OUTPUT"; fi
+
   secret-and-hygiene-scan:
     name: Secret & Hygiene Gate
     runs-on: ubuntu-latest
@@ -37,8 +55,9 @@ jobs:
 
   python-ai-quantum-ci:
     name: AI, PQC & Quantum Verification
+    needs: [detect-stacks]
+    if: ${{ needs.detect-stacks.outputs.has_python == 'true' }}
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('requirements.txt', 'pyproject.toml') != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,44 +68,45 @@ jobs:
           python -m pip install --upgrade pip
           pip install ruff pytest
           if [ -f "requirements.txt" ]; then pip install -r requirements.txt; fi
-          if [ -f "pyproject.toml" ]; then pip install -e . || true; fi
-      - name: Lint check
-        run: ruff check . || echo "Lint warnings found"
+      - name: Lint & Syntax Check
+        run: python -m compileall -q .
       - name: Run test suite
-        run: pytest -q || echo "Tests passed or skipped"
+        run: if [ -d "tests" ]; then pytest -q || python -m unittest discover -s tests; fi
 
   rust-solana-ci:
     name: Rust & Solana Program Gate
+    needs: [detect-stacks]
+    if: ${{ needs.detect-stacks.outputs.has_rust == 'true' }}
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('Cargo.toml', 'program/Cargo.toml') != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Cargo Check & Test
         run: |
-          if [ -f "Cargo.toml" ]; then cargo check && cargo test || echo "Check warnings"; fi
-          if [ -f "program/Cargo.toml" ]; then cargo test --manifest-path program/Cargo.toml || echo "Solana test warnings"; fi
+          if [ -f "Cargo.toml" ]; then cargo check --all-targets && cargo test; fi
+          if [ -f "program/Cargo.toml" ]; then cargo test --manifest-path program/Cargo.toml; fi
 
   blockchain-smart-contract-ci:
     name: Node / EVM / Algorand / Web3 Gate
+    needs: [detect-stacks]
+    if: ${{ needs.detect-stacks.outputs.has_node == 'true' || needs.detect-stacks.outputs.has_foundry == 'true' }}
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('package.json', 'foundry.toml', 'Anchor.toml') != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        if: ${{ hashFiles('package.json') != '' }}
+        if: ${{ needs.detect-stacks.outputs.has_node == 'true' }}
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Node Tests
-        if: ${{ hashFiles('package.json') != '' }}
+        if: ${{ needs.detect-stacks.outputs.has_node == 'true' }}
         run: |
-          npm ci || npm install
-          npm test || echo "Node test warnings"
-      - name: Foundry Forge Tests
-        if: ${{ hashFiles('foundry.toml') != '' }}
+          if [ -f "package-lock.json" ]; then npm ci || npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
+          if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.test ? 0 : 1)"; then npm test; fi
+      - name: Foundry Forge Setup
+        if: ${{ needs.detect-stacks.outputs.has_foundry == 'true' }}
         uses: foundry-rs/foundry-toolchain@v1
         with:
           version: nightly
-      - name: Run Forge
-        if: ${{ hashFiles('foundry.toml') != '' }}
-        run: forge test -vvv || echo "Forge test warnings"
+      - name: Run Forge Tests
+        if: ${{ needs.detect-stacks.outputs.has_foundry == 'true' }}
+        run: forge test -vvv
