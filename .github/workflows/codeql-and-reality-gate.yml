@@ -74,7 +74,7 @@ jobs:
       - name: Node / Web3 Tests
         if: ${{ hashFiles('package.json') != '' }}
         run: |
-          npm ci
+          if [ -f "package-lock.json" ]; then npm ci || npm ci --legacy-peer-deps; else npm install --legacy-peer-deps; fi
           npm test
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ hashFiles('Cargo.toml', 'program/Cargo.toml') != '' }}
